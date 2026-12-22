@@ -62,27 +62,53 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
+      - name: Restore cached fallback debug keystore
+        id: cache_keystore
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: apex-wanted-debug-keystore-v1
+
       - name: Prepare permanent signing keystore
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "Using permanent release keystore from GitHub Secrets."
+          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "Using permanent DEBUG_KEYSTORE_BASE64 from GitHub Secrets."
           elif [ -f debug.keystore.base64 ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
             echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "Using permanent repository keystore (debug.keystore.base64) so updates always keep the same signature."
+            echo "Using repository debug.keystore.base64."
           elif [ -f debug.keystore ]; then
             echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "Using existing debug.keystore."
+            echo "Reusing cached debug.keystore (same signature as previous build)."
           else
-            echo "::error::Permanent keystore not found! Do not auto-generate a random key because it would break updates."
-            exit 1
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Apex Wanted,O=ApexWanted,C=UA"
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::Created a cached debug.keystore. Add DEBUG_KEYSTORE_BASE64 (or KEYSTORE_BASE64/STORE_PASSWORD/KEY_PASSWORD) in GitHub Secrets for permanent never-expiring signing."
+            {
+              echo "### Signing notice"
+              echo "No keystore secret was configured yet, so a fallback debug keystore was generated and cached."
+              echo "To make signing permanently immune to cache expiry, add **DEBUG_KEYSTORE_BASE64** (or **KEYSTORE_BASE64**, **STORE_PASSWORD**, **KEY_PASSWORD**) in **Settings -> Secrets and variables -> Actions**."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Build APK (only APK)
