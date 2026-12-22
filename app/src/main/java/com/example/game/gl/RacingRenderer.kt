@@ -11,10 +11,10 @@ import com.example.game.LiveryStyle
 import com.example.game.PaintFinish
 import com.example.game.SpoilerStyle
 import com.example.game.physics.VehicleState
+import com.example.game.world.RoadType
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.sin
 
 class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
@@ -36,18 +36,17 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
     private val skyVp = FloatArray(16)
     private val normalMat = FloatArray(9)
 
-    // Iconic Most Wanted warm golden-hour low sun angle
     private val sunDir = floatArrayOf(-0.62f, 0.34f, -0.71f)
     private val fogColor = floatArrayOf(0.86f, 0.64f, 0.38f)
-    private val fogDensity = 0.0034f
+    private val fogDensity = 0.0033f
 
     private var aspect = 1.78f
     private var lastTimeNs = 0L
 
     private val policeConfig = CarCustomization(
         bodyType = CarBodyType.COUPE_GTR,
-        paintIndex = 4, // matte black/graphite
-        accentIndex = 3, // white doors/hood
+        paintIndex = 4,
+        accentIndex = 3,
         paintFinish = PaintFinish.METALLIC,
         livery = LiveryStyle.APEX_PRO,
         spoiler = SpoilerStyle.LIP,
@@ -80,13 +79,11 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         val dt = ((now - lastTimeNs) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.05f)
         lastTimeNs = now
 
-        // Step physics & gameplay simulation
         engine.update(dt)
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        val fov = engine.camFov
-        Matrix.perspectiveM(projMat, 0, fov, aspect, 0.3f, 760f)
+        Matrix.perspectiveM(projMat, 0, engine.camFov, aspect, 0.3f, 820f)
         Matrix.setLookAtM(
             viewMat, 0,
             engine.camX, engine.camY, engine.camZ,
@@ -95,16 +92,10 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         )
         Matrix.multiplyMM(viewProjMat, 0, projMat, 0, viewMat, 0)
 
-        // 1. Golden-hour sky dome (centered on camera, no depth write)
         drawSky()
-
-        // 2. Open-world ground, roads, buildings, ramps, props
         drawWorld()
-
-        // 3. Skid marks, ground contact shadows, neon underglow
         drawGroundDecals()
 
-        // 4. All vehicles (hero car, police, race rivals, civilian traffic)
         if (engine.screen == GameScreen.GARAGE) {
             drawGarageCarAndTurntable()
         } else {
@@ -113,14 +104,13 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
                 if (p.active) drawCar(p.state, policeConfig, isPolice = true, drawNos = p.state.isNosActive)
             }
             for (rv in engine.rivals) {
-                drawCar(rv.state, rv.config, isPolice = false, drawNos = false)
+                drawCar(rv.state, rv.config, isPolice = false, drawNos = rv.state.isNosActive)
             }
             for (t in engine.traffic) {
-                drawTrafficCar(t.x, t.z, t.yaw, t.r, t.g, t.b)
+                drawTrafficCar(t.state, t.r, t.g, t.b)
             }
         }
 
-        // 5. Speed traps, glowing race checkpoint beams, tire smoke, sparks
         drawInteractiveGates()
         drawParticles()
     }
@@ -129,7 +119,6 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         GLES30.glDepthMask(false)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         System.arraycopy(viewMat, 0, skyView, 0, 16)
-        // Strip translation so sky follows camera at infinity
         skyView[12] = 0f; skyView[13] = 0f; skyView[14] = 0f
         Matrix.multiplyMM(skyVp, 0, projMat, 0, skyView, 0)
 
@@ -158,7 +147,7 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         GLES30.glUniform2f(worldShader.loc("uUvScale"), 75f, 75f)
         GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.05f)
         GLES30.glUniform1f(worldShader.loc("uSpecPower"), 12f)
-        setModelIdentityScale(0f, -0.04f, 0f, 960f, 1f, 960f)
+        setModelIdentityScale(0f, -0.04f, 0f, 1080f, 1f, 1080f)
         uploadWorldModel()
         meshes.unitQuad.draw()
 
@@ -172,47 +161,71 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         uploadWorldModel()
         meshes.unitQuad.draw()
 
-        // Wide marked boulevards & outer ring expressway
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.asphaltRoad)
-        GLES30.glUniform3f(worldShader.loc("uTint"), 1f, 0.97f, 0.94f)
-        GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.38f)
-        GLES30.glUniform1f(worldShader.loc("uSpecPower"), 38f)
+        // Distinct road types: Expressway, Cobblestone Old Town, Industrial Concrete, Autumn Dirt Trails!
         for (road in engine.world.roads) {
-            Matrix.setIdentityM(modelMat, 0)
-            if (road.alongX) {
-                Matrix.translateM(modelMat, 0, road.x, 0.02f, road.z)
-                Matrix.rotateM(modelMat, 0, 90f, 0f, 1f, 0f)
-                Matrix.scaleM(modelMat, 0, road.width, 1f, road.length)
-                GLES30.glUniform2f(worldShader.loc("uUvScale"), 1f, road.length / 26f)
-            } else {
-                Matrix.translateM(modelMat, 0, road.x, 0.025f, road.z)
-                Matrix.scaleM(modelMat, 0, road.width, 1f, road.length)
-                GLES30.glUniform2f(worldShader.loc("uUvScale"), 1f, road.length / 26f)
+            val (tex, specStr, specPow, tileLen) = when (road.type) {
+                RoadType.EXPRESSWAY -> QuadRoadStyle(textures.asphaltRoad, 0.42f, 40f, 26f)
+                RoadType.COBBLE -> QuadRoadStyle(textures.roadCobble, 0.24f, 22f, 16f)
+                RoadType.INDUSTRIAL -> QuadRoadStyle(textures.roadIndustrial, 0.20f, 18f, 18f)
+                RoadType.DIRT -> QuadRoadStyle(textures.roadDirt, 0.06f, 10f, 16f)
             }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+            GLES30.glUniform3f(worldShader.loc("uTint"), 1f, 0.97f, 0.94f)
+            GLES30.glUniform1f(worldShader.loc("uSpecStrength"), specStr)
+            GLES30.glUniform1f(worldShader.loc("uSpecPower"), specPow)
+            GLES30.glUniform2f(worldShader.loc("uUvScale"), 1f, road.length / tileLen)
+
+            Matrix.setIdentityM(modelMat, 0)
+            Matrix.translateM(modelMat, 0, road.x, road.yOffset, road.z)
+            Matrix.rotateM(modelMat, 0, road.yawDeg, 0f, 1f, 0f)
+            Matrix.scaleM(modelMat, 0, road.width, 1f, road.length)
             uploadWorldModel()
             meshes.unitQuad.draw()
         }
 
-        // City buildings & perimeter walls
+        // City buildings, apex curbs & harbor water
         GLES30.glUniform2f(worldShader.loc("uUvScale"), 1f, 1f)
-        GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.25f)
-        GLES30.glUniform1f(worldShader.loc("uSpecPower"), 32f)
         for (b in engine.world.buildings) {
-            val tex = when (b.style) {
-                0 -> textures.buildingGlass
-                1 -> textures.buildingBrick
-                2 -> textures.buildingIndustrial
-                else -> textures.concrete
+            when (b.style) {
+                0 -> {
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.buildingGlass)
+                    GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.35f)
+                    GLES30.glUniform1f(worldShader.loc("uSpecPower"), 42f)
+                }
+                1 -> {
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.buildingBrick)
+                    GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.14f)
+                    GLES30.glUniform1f(worldShader.loc("uSpecPower"), 18f)
+                }
+                2 -> {
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.buildingIndustrial)
+                    GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.22f)
+                    GLES30.glUniform1f(worldShader.loc("uSpecPower"), 24f)
+                }
+                4 -> {
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.curbRedWhite)
+                    GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.10f)
+                    GLES30.glUniform1f(worldShader.loc("uSpecPower"), 14f)
+                }
+                5 -> {
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.water)
+                    GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.92f)
+                    GLES30.glUniform1f(worldShader.loc("uSpecPower"), 84f)
+                }
+                else -> {
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.concrete)
+                    GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.12f)
+                    GLES30.glUniform1f(worldShader.loc("uSpecPower"), 16f)
+                }
             }
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
             GLES30.glUniform3f(worldShader.loc("uTint"), b.tintR, b.tintG, b.tintB)
             setModelIdentityScale(b.x, 0f, b.z, b.w, b.h, b.d)
             uploadWorldModel()
             meshes.unitBoxTile.draw()
         }
 
-        // Stunt jump ramps (amber hazard concrete!)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.industrialTexOrConcrete())
+        // Stunt jump ramps
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.concrete)
         GLES30.glUniform3f(worldShader.loc("uTint"), 1.0f, 0.72f, 0.24f)
         for (r in engine.world.ramps) {
             Matrix.setIdentityM(modelMat, 0)
@@ -224,9 +237,9 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
             meshes.rampMesh.draw()
         }
 
-        // World props (autumn trees, lampposts, industrial silos)
+        // World props: autumn trees, lampposts, industrial silos, overhead highway gantries
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.white)
-        GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.08f)
+        GLES30.glUniform1f(worldShader.loc("uSpecStrength"), 0.10f)
         for (prop in engine.world.props) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, prop.x, 0f, prop.z)
@@ -253,17 +266,42 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
                     meshes.silo.draw()
                     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.white)
                 }
+                3 -> {
+                    // Overhead steel highway gantry bridge with colored route signboard
+                    Matrix.rotateM(modelMat, 0, prop.yaw, 0f, 1f, 0f)
+                    // Left leg
+                    Matrix.translateM(scratchMatA, 0, modelMat, 0, -15.5f, 0f, 0f)
+                    Matrix.scaleM(scratchMatA, 0, 0.9f, 9.2f, 0.9f)
+                    uploadWorldMat(scratchMatA)
+                    GLES30.glUniform3f(worldShader.loc("uTint"), 0.36f, 0.36f, 0.38f)
+                    meshes.unitBox.draw()
+                    // Right leg
+                    Matrix.translateM(scratchMatA, 0, modelMat, 0, 15.5f, 0f, 0f)
+                    Matrix.scaleM(scratchMatA, 0, 0.9f, 9.2f, 0.9f)
+                    uploadWorldMat(scratchMatA)
+                    meshes.unitBox.draw()
+                    // Steel cross truss
+                    Matrix.translateM(scratchMatA, 0, modelMat, 0, 0f, 8.6f, 0f)
+                    Matrix.scaleM(scratchMatA, 0, 32.0f, 0.8f, 0.8f)
+                    uploadWorldMat(scratchMatA)
+                    meshes.unitBox.draw()
+                    // Highway signboard
+                    Matrix.translateM(scratchMatA, 0, modelMat, 0, 0f, 7.6f, 0.45f)
+                    Matrix.scaleM(scratchMatA, 0, 18.0f, 2.8f, 0.35f)
+                    uploadWorldMat(scratchMatA)
+                    GLES30.glUniform3f(worldShader.loc("uTint"), prop.tintR, prop.tintG, prop.tintB)
+                    meshes.unitBox.draw()
+                }
             }
         }
     }
 
-    private fun TextureBundle.industrialTexOrConcrete(): Int = this.concrete
+    private data class QuadRoadStyle(val tex: Int, val spec: Float, val pow: Float, val tileLen: Float)
 
     private fun drawGarageCarAndTurntable() {
         val gx = engine.world.garagePosX
         val gz = engine.world.garagePosZ
 
-        // Reflective brushed bronze/obsidian turntable disc under the car
         worldShader.use()
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.asphalt)
         GLES30.glUniform3f(worldShader.loc("uTint"), 0.45f, 0.36f, 0.28f)
@@ -292,15 +330,15 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         GLES30.glUniform1f(carShader.loc("uFogDensity"), fogDensity)
         GLES30.glUniform1f(carShader.loc("uAlpha"), 1f)
 
-        // Car body transform with realistic pitch squat/dive & corner roll
+        // Pivot roll/pitch cleanly around the chassis center of mass (+0.58m) so flipping looks natural!
         Matrix.setIdentityM(modelMat, 0)
-        Matrix.translateM(modelMat, 0, state.x, state.y, state.z)
+        Matrix.translateM(modelMat, 0, state.x, state.y + 0.58f, state.z)
         Matrix.rotateM(modelMat, 0, state.yaw * (180f / PI.toFloat()), 0f, 1f, 0f)
         Matrix.rotateM(modelMat, 0, state.bodyPitch * (180f / PI.toFloat()), 1f, 0f, 0f)
         Matrix.rotateM(modelMat, 0, state.bodyRoll * (180f / PI.toFloat()), 0f, 0f, 1f)
+        Matrix.translateM(modelMat, 0, 0f, -0.58f, 0f)
         uploadCarModel()
 
-        // 1. Painted Body + Livery + Clear-Coat finish
         val paint = config.bodyPaint
         val accent = config.accentPaint
         GLES30.glUniform3f(carShader.loc("uBaseColor"), paint.r, paint.g, paint.b)
@@ -311,7 +349,6 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         GLES30.glUniform1f(carShader.loc("uEmissive"), 0f)
         pack.body.draw()
 
-        // 2. Custom Spoiler (tinted dark carbon / body accent)
         if (config.spoiler != SpoilerStyle.NONE) {
             val spMesh = meshes.spoilers[config.spoiler]
             if (spMesh != null) {
@@ -329,7 +366,6 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
             }
         }
 
-        // 3. Tinted Cabin Glass
         val tintVal = when (config.tintLevel) {
             0 -> 0.22f
             1 -> 0.10f
@@ -341,24 +377,20 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         GLES30.glUniform1f(carShader.loc("uRoughness"), 0.08f)
         pack.glass.draw()
 
-        // 4. Black Aero Trim, Grille, Diffuser & Exhaust
         GLES30.glUniform3f(carShader.loc("uBaseColor"), 0.09f, 0.09f, 0.10f)
         GLES30.glUniform1f(carShader.loc("uMetallic"), 0.20f)
         GLES30.glUniform1f(carShader.loc("uRoughness"), 0.55f)
         pack.trim.draw()
 
-        // 5. Glowing Xenon Headlights
         GLES30.glUniform1f(carShader.loc("uEmissive"), 1.6f)
         GLES30.glUniform3f(carShader.loc("uEmissiveColor"), 1.0f, 0.96f, 0.85f)
         pack.headlights.draw()
 
-        // 6. Tail / Brake Lights
         val brakeGlow = if (state.isBraking) 2.2f else 1.05f
         GLES30.glUniform1f(carShader.loc("uEmissive"), brakeGlow)
         GLES30.glUniform3f(carShader.loc("uEmissiveColor"), 1.0f, 0.10f, 0.08f)
         pack.taillights.draw()
 
-        // 7. Flashing Police Lightbar
         if (isPolice) {
             Matrix.translateM(scratchMatA, 0, modelMat, 0, 0f, 1.28f, -0.18f)
             uploadMatrix(scratchMatA)
@@ -380,7 +412,6 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
             meshes.lightbarHalf.draw()
         }
 
-        // 8. Nitrous Oxide Flame Cones
         if (drawNos) {
             val flicker = 0.85f + sin(engine.sirenFlashTime * 55f) * 0.25f
             for (ex in floatArrayOf(-0.54f, 0.54f)) {
@@ -393,7 +424,7 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
             }
         }
 
-        // 9. Four Spinning & Steering Wheels with Custom Rims + Brake Discs + Calipers
+        // Wheels attach directly to chassis transform so they flip together with the car!
         val rimMesh = meshes.rims[config.rimStyle] ?: meshes.rims.values.first()
         val rimCol = config.rimPaint
         val calCol = config.caliperPaint
@@ -410,21 +441,16 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         )
         GLES30.glUniform1f(carShader.loc("uEmissive"), 0f)
         for ((wx, wz, isFront) in wheels) {
-            Matrix.setIdentityM(wheelMat, 0)
-            Matrix.translateM(wheelMat, 0, state.x, state.y, state.z)
-            Matrix.rotateM(wheelMat, 0, state.yaw * (180f / PI.toFloat()), 0f, 1f, 0f)
-            Matrix.translateM(wheelMat, 0, wx, wheelY, wz)
+            Matrix.translateM(wheelMat, 0, modelMat, 0, wx, wheelY, wz)
             if (isFront) {
                 Matrix.rotateM(wheelMat, 0, state.steerAngle * (180f / PI.toFloat()), 0f, 1f, 0f)
             }
-            // Caliper stays stationary
             uploadMatrix(wheelMat)
             GLES30.glUniform3f(carShader.loc("uBaseColor"), calCol.r, calCol.g, calCol.b)
             GLES30.glUniform1f(carShader.loc("uMetallic"), 0.65f)
             GLES30.glUniform1f(carShader.loc("uRoughness"), 0.22f)
             meshes.caliper.draw()
 
-            // Spin tire, disc, rim
             Matrix.rotateM(wheelMat, 0, state.wheelSpin * (180f / PI.toFloat()), 1f, 0f, 0f)
             uploadMatrix(wheelMat)
 
@@ -445,7 +471,7 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         }
     }
 
-    private fun drawTrafficCar(x: Float, z: Float, yaw: Float, r: Float, g: Float, b: Float) {
+    private fun drawTrafficCar(state: VehicleState, r: Float, g: Float, b: Float) {
         carShader.use()
         GLES30.glUniformMatrix4fv(carShader.loc("uViewProj"), 1, false, viewProjMat, 0)
         GLES30.glUniform3f(carShader.loc("uSunDir"), sunDir[0], sunDir[1], sunDir[2])
@@ -457,8 +483,11 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         GLES30.glUniform1f(carShader.loc("uEmissive"), 0f)
 
         Matrix.setIdentityM(modelMat, 0)
-        Matrix.translateM(modelMat, 0, x, 0f, z)
-        Matrix.rotateM(modelMat, 0, yaw * (180f / PI.toFloat()), 0f, 1f, 0f)
+        Matrix.translateM(modelMat, 0, state.x, state.y + 0.58f, state.z)
+        Matrix.rotateM(modelMat, 0, state.yaw * (180f / PI.toFloat()), 0f, 1f, 0f)
+        Matrix.rotateM(modelMat, 0, state.bodyPitch * (180f / PI.toFloat()), 1f, 0f, 0f)
+        Matrix.rotateM(modelMat, 0, state.bodyRoll * (180f / PI.toFloat()), 0f, 0f, 1f)
+        Matrix.translateM(modelMat, 0, 0f, -0.58f, 0f)
         Matrix.scaleM(modelMat, 0, 0.95f, 1.05f, 0.92f)
         uploadCarModel()
 
@@ -489,12 +518,11 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glUniform1i(fxShader.loc("uTex"), 0)
 
-        // Skid marks
         GLES30.glUniform1f(fxShader.loc("uUseTex"), 0f)
         for (s in engine.skidMarks) {
             if (!s.active) continue
             Matrix.setIdentityM(modelMat, 0)
-            Matrix.translateM(modelMat, 0, s.x, 0.045f, s.z)
+            Matrix.translateM(modelMat, 0, s.x, 0.048f, s.z)
             Matrix.rotateM(modelMat, 0, s.yaw * (180f / PI.toFloat()), 0f, 1f, 0f)
             Matrix.scaleM(modelMat, 0, 0.34f, 1f, 1.35f)
             GLES30.glUniformMatrix4fv(fxShader.loc("uModel"), 1, false, modelMat, 0)
@@ -502,7 +530,6 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
             meshes.unitQuad.draw()
         }
 
-        // Soft contact shadows & player Neon Underglow
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.softBlob)
         GLES30.glUniform1f(fxShader.loc("uUseTex"), 1f)
 
@@ -511,14 +538,11 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         val sz = if (engine.screen == GameScreen.GARAGE) engine.world.garagePosZ else engine.player.z
         val syaw = if (engine.screen == GameScreen.GARAGE) 0f else engine.player.yaw
 
-        // Contact shadow
         drawSoftDecal(sx, shadowY, sz, syaw, 3.3f, 6.0f, 0f, 0f, 0f, 0.62f)
-        // Neon underglow light pool
         if (engine.carConfig.neonIndex > 0) {
             val n = engine.carConfig.neonPaint
             drawSoftDecal(sx, shadowY + 0.01f, sz, syaw, 3.8f, 6.4f, n.r, n.g, n.b, 0.58f)
         }
-        // Shadows for police, rivals, traffic
         if (engine.screen != GameScreen.GARAGE) {
             for (p in engine.police) {
                 if (p.active) drawSoftDecal(p.state.x, 0.06f, p.state.z, p.state.yaw, 3.2f, 5.8f, 0f, 0f, 0f, 0.55f)
@@ -527,7 +551,7 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
                 drawSoftDecal(rv.state.x, 0.06f, rv.state.z, rv.state.yaw, 3.2f, 5.8f, 0f, 0f, 0f, 0.55f)
             }
             for (t in engine.traffic) {
-                drawSoftDecal(t.x, 0.06f, t.z, t.yaw, 3.0f, 5.2f, 0f, 0f, 0f, 0.45f)
+                drawSoftDecal(t.state.x, 0.06f, t.state.z, t.state.yaw, 3.0f, 5.2f, 0f, 0f, 0f, 0.45f)
             }
         }
 
@@ -556,24 +580,22 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         GLES30.glUniformMatrix4fv(fxShader.loc("uViewProj"), 1, false, viewProjMat, 0)
         GLES30.glUniform1f(fxShader.loc("uUseTex"), 0f)
 
-        // Speed trap glowing amber arches
         val pulse = 0.55f + 0.25f * sin(engine.sirenFlashTime * 4f)
         for (trap in engine.world.speedTraps) {
             Matrix.setIdentityM(modelMat, 0)
             Matrix.translateM(modelMat, 0, trap.x, 0f, trap.z)
             if (trap.alongX) Matrix.rotateM(modelMat, 0, 90f, 0f, 1f, 0f)
-            // Left pillar
             Matrix.translateM(scratchMatA, 0, modelMat, 0, -11.5f, 0f, 0f)
             Matrix.scaleM(scratchMatA, 0, 0.8f, 11f, 0.8f)
             GLES30.glUniformMatrix4fv(fxShader.loc("uModel"), 1, false, scratchMatA, 0)
             GLES30.glUniform4f(fxShader.loc("uColor"), 1.0f, 0.65f, 0.14f, pulse)
             meshes.unitBox.draw()
-            // Right pillar
+
             Matrix.translateM(scratchMatA, 0, modelMat, 0, 11.5f, 0f, 0f)
             Matrix.scaleM(scratchMatA, 0, 0.8f, 11f, 0.8f)
             GLES30.glUniformMatrix4fv(fxShader.loc("uModel"), 1, false, scratchMatA, 0)
             meshes.unitBox.draw()
-            // Overhead beam
+
             Matrix.translateM(scratchMatA, 0, modelMat, 0, 0f, 10.4f, 0f)
             Matrix.scaleM(scratchMatA, 0, 23.8f, 1.1f, 0.8f)
             GLES30.glUniformMatrix4fv(fxShader.loc("uModel"), 1, false, scratchMatA, 0)
@@ -581,7 +603,6 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
             meshes.unitBox.draw()
         }
 
-        // Active race checkpoint glowing cyan vertical beacon
         if (engine.raceActive) {
             val cp = engine.world.raceCheckpoints[engine.raceCheckpointIdx]
             Matrix.setIdentityM(modelMat, 0)
@@ -631,15 +652,15 @@ class RacingRenderer(private val engine: GameEngine) : GLSurfaceView.Renderer {
         Matrix.scaleM(modelMat, 0, sx, sy, sz)
     }
 
-    private fun uploadWorldModel() {
-        GLES30.glUniformMatrix4fv(worldShader.loc("uModel"), 1, false, modelMat, 0)
-        computeNormalMat(modelMat)
+    private fun uploadWorldModel() = uploadWorldMat(modelMat)
+
+    private fun uploadWorldMat(m: FloatArray) {
+        GLES30.glUniformMatrix4fv(worldShader.loc("uModel"), 1, false, m, 0)
+        computeNormalMat(m)
         GLES30.glUniformMatrix3fv(worldShader.loc("uNormalMat"), 1, false, normalMat, 0)
     }
 
-    private fun uploadCarModel() {
-        uploadMatrix(modelMat)
-    }
+    private fun uploadCarModel() = uploadMatrix(modelMat)
 
     private fun uploadMatrix(m: FloatArray) {
         GLES30.glUniformMatrix4fv(carShader.loc("uModel"), 1, false, m, 0)

@@ -14,6 +14,11 @@ import kotlin.random.Random
 class TextureBundle {
     val asphalt: Int = TextureFactory.createAsphaltTexture()
     val asphaltRoad: Int = TextureFactory.createMarkedRoadTexture()
+    val roadCobble: Int = TextureFactory.createCobbleRoadTexture()
+    val roadIndustrial: Int = TextureFactory.createIndustrialRoadTexture()
+    val roadDirt: Int = TextureFactory.createDirtRoadTexture()
+    val curbRedWhite: Int = TextureFactory.createCurbTexture()
+    val water: Int = TextureFactory.createWaterTexture()
     val grass: Int = TextureFactory.createAutumnGrassTexture()
     val concrete: Int = TextureFactory.createConcreteTexture()
     val buildingGlass: Int = TextureFactory.createGlassBuildingTexture()
@@ -24,9 +29,10 @@ class TextureBundle {
 
     fun release() {
         GLES30.glDeleteTextures(
-            9,
+            14,
             intArrayOf(
-                asphalt, asphaltRoad, grass, concrete,
+                asphalt, asphaltRoad, roadCobble, roadIndustrial, roadDirt,
+                curbRedWhite, water, grass, concrete,
                 buildingGlass, buildingBrick, buildingIndustrial,
                 white, softBlob
             ),
@@ -37,8 +43,7 @@ class TextureBundle {
 
 /**
  * Ultra-fast procedural texture generator using direct IntArray pixel buffers.
- * Completes all 9 mipmapped textures in ~5-15ms on CPU/emulator so GLSurfaceView
- * swaps its first frame immediately without triggering SurfaceSyncGroup timeouts.
+ * Completes all 14 mipmapped textures quickly so GLSurfaceView renders immediately.
  */
 object TextureFactory {
 
@@ -106,6 +111,7 @@ object TextureFactory {
         return uploadBitmap(bmp)
     }
 
+    /** High-speed 4-lane expressway with double amber center divider and crisp tire tracks. */
     fun createMarkedRoadTexture(): Int {
         val size = 256
         val pixels = IntArray(size * size)
@@ -113,23 +119,159 @@ object TextureFactory {
             val dash = (y % 64) in 10..42
             for (x in 0 until size) {
                 val n = hashNoise(x, y, 108)
-                var v = 38 + (n % 22)
-                // Dark tire wear bands
-                if (x in 40..58 || x in 78..96 || x in 158..176 || x in 196..214) {
-                    v -= 10
-                }
+                var v = 36 + (n % 20)
+                if (x in 40..58 || x in 78..96 || x in 158..176 || x in 196..214) v -= 10
                 var col = Color.rgb(v + 1, v, v - 2)
-                // Outer white shoulder lines
                 if (x in 9..13 || x in 242..246) {
-                    col = Color.rgb(225, 215, 195)
+                    col = Color.rgb(228, 218, 198)
                 } else if (x in 123..125 || x in 130..132) {
-                    // Double amber center line
-                    col = Color.rgb(238, 168, 48)
+                    col = Color.rgb(242, 170, 44)
                 } else if (dash && (x in 67..69 || x in 186..188)) {
-                    // Dashed white lane dividers
-                    col = Color.rgb(218, 210, 192)
+                    col = Color.rgb(220, 212, 194)
                 }
                 pixels[y * size + x] = col
+            }
+        }
+        val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        return uploadBitmap(bmp)
+    }
+
+    /** Historic Old Town warm cobblestone avenue with stone curbing & tram-like side lines. */
+    fun createCobbleRoadTexture(): Int {
+        val size = 128
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val row = y / 8
+            val rowOff = if (row % 2 == 0) 0 else 8
+            val mortarY = (y % 8 == 0)
+            for (x in 0 until size) {
+                val mortarX = ((x + rowOff) % 16 == 0)
+                val edgeStone = x < 8 || x > 119
+                val centerLine = x in 62..65 && (y % 32) < 16
+                val n = hashNoise(x / 8, y / 8, 55)
+                val f = hashNoise(x, y, 56) % 14
+                val col = when {
+                    centerLine -> Color.rgb(218, 196, 152)
+                    edgeStone -> {
+                        val v = 132 + f
+                        Color.rgb(v, v - 10, v - 22)
+                    }
+                    mortarY || mortarX -> Color.rgb(58, 48, 38)
+                    else -> {
+                        val r = 92 + (n % 34) + f
+                        val g = 74 + (n % 26) + f
+                        val b = 56 + (n % 20) + f / 2
+                        Color.rgb(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
+                    }
+                }
+                pixels[y * size + x] = col
+            }
+        }
+        val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        return uploadBitmap(bmp)
+    }
+
+    /** Industrial Docks concrete roadway with weathered panel joints & amber hazard shoulders. */
+    fun createIndustrialRoadTexture(): Int {
+        val size = 128
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val jointY = (y % 64) == 0 || (y % 64) == 1
+            for (x in 0 until size) {
+                val jointX = x == 64 || x == 0
+                val n = hashNoise(x, y, 91)
+                val edgeHazard = x in 3..9 || x in 118..124
+                val col = when {
+                    edgeHazard -> {
+                        if (((x + y) / 8) % 2 == 0) Color.rgb(218, 156, 38) else Color.rgb(42, 38, 34)
+                    }
+                    jointX || jointY -> Color.rgb(54, 50, 44)
+                    else -> {
+                        var v = 108 + (n % 24)
+                        if (x in 26..36 || x in 90..100) v -= 14 // forklift/truck wear tracks
+                        Color.rgb(v + 2, v - 4, v - 12)
+                    }
+                }
+                pixels[y * size + x] = col
+            }
+        }
+        val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        return uploadBitmap(bmp)
+    }
+
+    /** Autumn packed dirt & gravel park shortcut with subtle leaf scatter & ruts. */
+    fun createDirtRoadTexture(): Int {
+        val size = 128
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val n = hashNoise(x, y, 33)
+                val n2 = hashNoise(x / 2, y / 2, 34)
+                val rut = x in 34..48 || x in 80..94
+                val shoulder = x < 14 || x > 113
+                val r: Int
+                val g: Int
+                val b: Int
+                when {
+                    shoulder -> {
+                        r = 98 + (n % 28)
+                        g = 78 + (n % 20)
+                        b = 34 + (n % 12)
+                    }
+                    n2 > 228 -> { // pebble / fallen autumn leaf
+                        r = 166 + (n % 24)
+                        g = 108 + (n % 18)
+                        b = 46 + (n % 12)
+                    }
+                    rut -> {
+                        r = 106 + (n % 20)
+                        g = 74 + (n % 16)
+                        b = 42 + (n % 10)
+                    }
+                    else -> {
+                        r = 132 + (n % 26)
+                        g = 94 + (n % 18)
+                        b = 54 + (n % 14)
+                    }
+                }
+                pixels[y * size + x] = Color.rgb(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
+            }
+        }
+        val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        return uploadBitmap(bmp)
+    }
+
+    /** Red & white motorsport apex rumble curb texture. */
+    fun createCurbTexture(): Int {
+        val size = 64
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val red = (y / 16) % 2 == 0
+            for (x in 0 until size) {
+                val n = hashNoise(x, y, 17) % 14
+                pixels[y * size + x] = if (red) {
+                    Color.rgb(206 + n / 2, 42 + n, 38 + n)
+                } else {
+                    Color.rgb(228 - n, 220 - n, 204 - n)
+                }
+            }
+        }
+        val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        return uploadBitmap(bmp)
+    }
+
+    /** Sun-warmed harbor water texture with subtle autumn dusk ripples. */
+    fun createWaterTexture(): Int {
+        val size = 128
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val wave = ((kotlin.math.sin(x * 0.25 + y * 0.08) + kotlin.math.cos(y * 0.30 - x * 0.06)) * 10).toInt()
+                val n = (hashNoise(x, y, 81) % 8) - 4
+                val r = (34 + wave / 2 + n).coerceIn(18, 95)
+                val g = (76 + wave + n).coerceIn(40, 130)
+                val b = (98 + wave + n).coerceIn(55, 155)
+                pixels[y * size + x] = Color.rgb(r, g, b)
             }
         }
         val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
@@ -147,17 +289,17 @@ object TextureFactory {
                 val g: Int
                 val b: Int
                 when {
-                    n2 > 220 -> { // Fallen amber leaves
+                    n2 > 220 -> {
                         r = 148 + (n % 28)
                         g = 92 + (n % 20)
                         b = 36 + (n % 14)
                     }
-                    n2 > 165 -> { // Dry golden grass
+                    n2 > 165 -> {
                         r = 118 + (n % 24)
                         g = 98 + (n % 20)
                         b = 44 + (n % 12)
                     }
-                    else -> { // Muted autumn olive turf
+                    else -> {
                         r = 88 + (n % 20)
                         g = 84 + (n % 20)
                         b = 42 + (n % 12)

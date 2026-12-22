@@ -1,5 +1,7 @@
 package com.example.game
 
+import com.example.game.ai.BotAi
+import com.example.game.ai.BotBrain
 import com.example.game.audio.EngineAudio
 import com.example.game.physics.CarInput
 import com.example.game.physics.VehiclePhysics
@@ -15,31 +17,29 @@ import kotlin.random.Random
 
 class PoliceUnit(
     val state: VehicleState,
-    var patrolAxisX: Boolean = true,
-    var patrolCoord: Float = 0f,
-    var patrolDir: Float = 1f,
+    val brain: BotBrain = BotBrain(),
     var active: Boolean = false
 )
 
 class RivalUnit(
     val state: VehicleState,
     val config: CarCustomization,
+    val brain: BotBrain = BotBrain(),
     var checkpointIdx: Int = 0,
     var lap: Int = 1,
     val basePace: Float = 0.92f
 )
 
 class TrafficUnit(
-    var x: Float,
-    var z: Float,
-    var yaw: Float,
-    var speed: Float,
+    val state: VehicleState,
+    var cruiseSpeed: Float,
     val alongX: Boolean,
     val dir: Float,
     val laneCoord: Float,
     val r: Float,
     val g: Float,
     val b: Float,
+    var knockedTimer: Float = 0f,
     var nearMissCooldown: Float = 0f
 )
 
@@ -101,18 +101,16 @@ class GameEngine(
     @Volatile var inputNos: Boolean = false
     @Volatile var tiltSteerValue: Float = 0f
 
-    // Police & traffic pools
     val police = ArrayList<PoliceUnit>()
     val rivals = ArrayList<RivalUnit>()
     val traffic = ArrayList<TrafficUnit>()
-    val particles = Array(110) { FxParticle() }
-    val skidMarks = Array(160) { SkidMark() }
+    val particles = Array(120) { FxParticle() }
+    val skidMarks = Array(180) { SkidMark() }
     private var particleCursor = 0
     private var skidCursor = 0
     private var skidTimer = 0f
     private var smokeTimer = 0f
 
-    // Pursuit state
     var heatLevel = 0
     var pursuitTimer = 0f
     var bustProgress = 0f
@@ -120,7 +118,6 @@ class GameEngine(
     var isEvading = false
     var sirenFlashTime = 0f
 
-    // Race state
     var raceActive = false
     var raceCheckpointIdx = 0
     var raceLap = 1
@@ -128,10 +125,10 @@ class GameEngine(
     var raceTimeSec = 0f
     var racePosition = 1
 
-    // Drift & stunt scoring
     private var activeDriftScore = 0f
     private var driftEndGrace = 0f
     private var airTime = 0f
+    private var wasFlipped = false
     private var hudPushTimer = 0f
     var titleOrbitAngle = 0f
     private var toastText: String? = null
@@ -141,7 +138,6 @@ class GameEngine(
     var outcomeReward = 0
     var outcomeSubtitle = ""
 
-    // Smoothed camera pose (read by renderer)
     @Volatile var camX = 0f
     @Volatile var camY = 3.2f
     @Volatile var camZ = -38f
@@ -150,6 +146,8 @@ class GameEngine(
     @Volatile var camLookZ = -30f
     @Volatile var camFov = 62f
 
+    private val trafficCfg = CarCustomization(bodyType = CarBodyType.COUPE_GTR)
+    private val trafficUpg = PerformanceUpgrades(1, 1, 1, 1, 1)
     private val rng = Random(2026)
 
     init {
@@ -161,10 +159,10 @@ class GameEngine(
 
     private fun spawnPolicePatrol() {
         police.clear()
-        police.add(PoliceUnit(VehicleState(x = 150f, z = -150f, yaw = 0f), patrolAxisX = false, patrolCoord = 150f, patrolDir = 1f))
-        police.add(PoliceUnit(VehicleState(x = -150f, z = 150f, yaw = PI.toFloat()), patrolAxisX = false, patrolCoord = -150f, patrolDir = -1f))
-        police.add(PoliceUnit(VehicleState(x = 0f, z = -300f, yaw = (PI / 2).toFloat()), patrolAxisX = true, patrolCoord = -300f, patrolDir = 1f))
-        police.add(PoliceUnit(VehicleState(x = 300f, z = 0f, yaw = PI.toFloat()), patrolAxisX = false, patrolCoord = 300f, patrolDir = -1f))
+        police.add(PoliceUnit(VehicleState(x = 150f, z = -150f, yaw = 0f)))
+        police.add(PoliceUnit(VehicleState(x = -150f, z = 150f, yaw = PI.toFloat())))
+        police.add(PoliceUnit(VehicleState(x = 0f, z = -300f, yaw = (PI / 2).toFloat())))
+        police.add(PoliceUnit(VehicleState(x = 300f, z = 0f, yaw = PI.toFloat())))
     }
 
     private fun spawnTraffic() {
@@ -191,7 +189,11 @@ class GameEngine(
             val z = if (alongX) coord - offset else p
             val yaw = if (alongX) (if (dir > 0) (PI / 2).toFloat() else (-PI / 2).toFloat())
             else (if (dir > 0) 0f else PI.toFloat())
-            traffic.add(TrafficUnit(x, z, yaw, rng.nextFloat() * 7f + 12f, alongX, dir, coord, col.first, col.second, col.third))
+            val st = VehicleState(x = x, z = z, yaw = yaw)
+            val spd = rng.nextFloat() * 6f + 13f
+            st.vx = sin(yaw) * spd
+            st.vz = cos(yaw) * spd
+            traffic.add(TrafficUnit(st, spd, alongX, dir, coord, col.first, col.second, col.third))
         }
     }
 
@@ -200,7 +202,7 @@ class GameEngine(
         raceActive = false
         rivals.clear()
         screen = GameScreen.PLAYING
-        showToast("ВІЛЬНИЙ ЗАЇЗД — ШУКАЙ РАДАРИ ТА ТРАМПЛІНИ", 0, 3.0f)
+        showToast("ВІЛЬНИЙ ЗАЇЗД — СПРОБУЙ ГРУНТОВУ ЗРІЗКУ ТА ПОРТ", 0, 3.0f)
         pushHudSnapshot()
     }
 
@@ -212,7 +214,6 @@ class GameEngine(
         isEvading = false
         police.forEach { it.active = false }
 
-        // Place player on Downtown Boulevard start straight
         player.reset(0f, 18f, 0f)
         player.nosFuel = 1f
         raceActive = true
@@ -238,7 +239,7 @@ class GameEngine(
                 spoiler = SpoilerStyle.GT_WING,
                 rimColorIndex = 1
             )
-            rivals.add(RivalUnit(VehicleState(x = colOffset, z = zOffset, yaw = 0f), cfg, 0, 1, pace))
+            rivals.add(RivalUnit(VehicleState(x = colOffset, z = zOffset, yaw = 0f), cfg, BotBrain(), 0, 1, pace))
         }
         screen = GameScreen.PLAYING
         showToast("СТАРТ ГОНКИ! 2 КОЛА ПО МІСТУ", 1, 3.0f)
@@ -267,6 +268,8 @@ class GameEngine(
             val p = police[i]
             if (!p.active) {
                 p.active = true
+                p.brain.stuckTimer = 0f
+                p.brain.reverseTimer = 0f
                 val ang = player.yaw + PI.toFloat() + (i - 0.5f) * 0.55f
                 val dist = 62f + i * 24f
                 val sx = (player.x + sin(ang) * dist).coerceIn(-330f, 330f)
@@ -281,7 +284,6 @@ class GameEngine(
     }
 
     fun respawnCar() {
-        // Snap cleanly to nearest main avenue center
         val snapX = world.roadCoords.minByOrNull { kotlin.math.abs(it - player.x) } ?: 0f
         val snapZ = world.roadCoords.minByOrNull { kotlin.math.abs(it - player.z) } ?: 0f
         val dx = kotlin.math.abs(player.x - snapX)
@@ -297,7 +299,6 @@ class GameEngine(
     fun dismissOutcomeAndResume() {
         currentOutcome = EventOutcome.NONE
         if (heatLevel > 0) {
-            // Reset police cleanly after bust or evade
             heatLevel = 0
             bustProgress = 0f
             evadeProgress = 0f
@@ -378,7 +379,6 @@ class GameEngine(
             return
         }
 
-        // Compose steering input (buttons + optional tilt)
         val buttonSteer = (if (inputRight) 1f else 0f) - (if (inputLeft) 1f else 0f)
         val steer = if (buttonSteer != 0f) buttonSteer else if (tiltSteering) tiltSteerValue else 0f
         val carInput = CarInput(
@@ -389,27 +389,37 @@ class GameEngine(
             nos = inputNos
         )
 
-        VehiclePhysics.step(player, carInput, world, carConfig, upgrades, dt)
+        VehiclePhysics.step(player, carInput, world, carConfig, upgrades, dt, canFlip = true)
 
-        // Drift score & skid/smoke FX
-        if (player.isDrifting && !player.isAirborne) {
+        // Flip feedback toast & scraping sparks
+        if (player.isFlipped && !wasFlipped) {
+            showToast("ПЕРЕВОРОТ!", 2, 1.6f)
+        }
+        wasFlipped = player.isFlipped
+        if (player.isFlipped && player.speedKmh > 12f) {
+            emitSpark(player.x, player.y + 0.5f, player.z)
+        }
+
+        // Drift score, skid marks & multi-surface smoke/dust FX
+        val isOffroad = player.surface == SurfaceType.GRASS || player.surface == SurfaceType.DIRT
+        if (player.isDrifting && !player.isAirborne && !player.isFlipped) {
             driftEndGrace = 0.85f
             activeDriftScore += player.speedKmh * dt * 1.45f
             skidTimer += dt
             smokeTimer += dt
-            if (skidTimer >= 0.035f) {
+            if (skidTimer >= 0.032f) {
                 skidTimer = 0f
                 emitWheelSkid(player, -0.82f, -1.32f)
                 emitWheelSkid(player, 0.82f, -1.32f)
             }
-            if (smokeTimer >= 0.04f) {
+            if (smokeTimer >= 0.036f) {
                 smokeTimer = 0f
-                emitTireSmoke(player, player.surface == SurfaceType.GRASS)
+                emitTireSmoke(player, isOffroad)
             }
         } else {
-            if (player.surface == SurfaceType.GRASS && player.speedKmh > 25f) {
+            if (isOffroad && player.speedKmh > 20f && !player.isAirborne) {
                 smokeTimer += dt
-                if (smokeTimer >= 0.06f) {
+                if (smokeTimer >= 0.055f) {
                     smokeTimer = 0f
                     emitTireSmoke(player, isDust = true)
                 }
@@ -441,9 +451,7 @@ class GameEngine(
 
         // Wall collision spark burst
         if (player.collisionIntensity > 0.3f) {
-            repeat(4) {
-                emitSpark(player.x, player.y + 0.6f, player.z)
-            }
+            repeat(4) { emitSpark(player.x, player.y + 0.6f, player.z) }
         }
 
         // Speed traps
@@ -470,24 +478,12 @@ class GameEngine(
             }
         }
 
-        // Update traffic & near misses
         updateTraffic(dt)
-
-        // Update race rivals & checkpoints
-        if (raceActive) {
-            updateRace(dt)
-        }
-
-        // Update police cruisers & heat loop
+        if (raceActive) updateRace(dt)
         val policeProx = updatePolice(dt)
-
-        // Update particles & skids fade
         updateFx(dt)
-
-        // Update dynamic chase camera
         updatePlayCamera(dt)
 
-        // Update procedural audio engine
         val driftAudio = if (player.isDrifting) (player.slipAngleDeg / 38f).coerceIn(0.25f, 1f) else 0f
         audio.update(
             rpm = player.rpmRatio,
@@ -499,45 +495,66 @@ class GameEngine(
     }
 
     private fun updateTraffic(dt: Float) {
-        val playerBody = carConfig.bodyType
         for (t in traffic) {
+            val st = t.state
             if (t.nearMissCooldown > 0f) t.nearMissCooldown -= dt
-            if (t.alongX) {
-                t.x += t.dir * t.speed * dt
-                if (t.x > 335f) t.x = -335f
-                if (t.x < -335f) t.x = 335f
+
+            if (t.knockedTimer > 0f) {
+                // Knocked off course! Run full dynamic rigid-body physics (spins, rolls, flips, bounces!)
+                t.knockedTimer -= dt
+                VehiclePhysics.step(st, CarInput(), world, trafficCfg, trafficUpg, dt, canFlip = true)
+                if (st.isFlipped && st.speedKmh > 8f) {
+                    emitSpark(st.x, st.y + 0.5f, st.z)
+                }
+                if (t.knockedTimer <= 0f) {
+                    // Cleanly respawn back into its lane far enough from player
+                    val offset = t.dir * 6.5f
+                    val yaw = if (t.alongX) (if (t.dir > 0) (PI / 2).toFloat() else (-PI / 2).toFloat())
+                    else (if (t.dir > 0) 0f else PI.toFloat())
+                    val nx = if (t.alongX) -315f * t.dir else t.laneCoord + offset
+                    val nz = if (t.alongX) t.laneCoord - offset else -315f * t.dir
+                    st.reset(nx, nz, yaw)
+                    st.vx = sin(yaw) * t.cruiseSpeed
+                    st.vz = cos(yaw) * t.cruiseSpeed
+                }
             } else {
-                t.z += t.dir * t.speed * dt
-                if (t.z > 335f) t.z = -335f
-                if (t.z < -335f) t.z = 335f
+                // Smooth cruising in lane (still real velocity so wheel spin & hits transfer momentum!)
+                if (t.alongX) {
+                    st.x += t.dir * t.cruiseSpeed * dt
+                    st.vx = t.dir * t.cruiseSpeed
+                    st.vz = 0f
+                    if (st.x > 335f) st.x = -335f
+                    if (st.x < -335f) st.x = 335f
+                } else {
+                    st.z += t.dir * t.cruiseSpeed * dt
+                    st.vx = 0f
+                    st.vz = t.dir * t.cruiseSpeed
+                    if (st.z > 335f) st.z = -335f
+                    if (st.z < -335f) st.z = 335f
+                }
+                st.wheelSpin += (t.cruiseSpeed / 0.36f) * dt
             }
 
-            val dx = player.x - t.x
-            val dz = player.z - t.z
-            val d2 = dx * dx + dz * dz
-            if (d2 < 3.4f * 3.4f) {
-                val dist = sqrt(d2).coerceAtLeast(0.01f)
-                val nx = dx / dist; val nz = dz / dist
-                player.x += nx * (3.4f - dist)
-                player.z += nz * (3.4f - dist)
-                player.vx *= 0.65f
-                player.vz *= 0.65f
-                player.vx += nx * 5f
-                player.vz += nz * 5f
-                player.collisionIntensity = 0.7f
-                emitSpark((player.x + t.x) * 0.5f, 0.7f, (player.z + t.z) * 0.5f)
-                if (heatLevel == 0 && !raceActive && player.speedKmh > 70f) {
+            // Real dynamic collision against player (traffic flies sideways, spins, flips!)
+            val impact = VehiclePhysics.resolveCarToCar(player, st, 3.25f, massRatioA = 0.42f)
+            if (impact > 0.5f) {
+                t.knockedTimer = 4.2f
+                player.collisionIntensity = maxOf(player.collisionIntensity, (impact / 22f).coerceIn(0.22f, 0.95f))
+                repeat(3) { emitSpark((player.x + st.x) * 0.5f, 0.7f, (player.z + st.z) * 0.5f) }
+                if (heatLevel == 0 && !raceActive && player.speedKmh > 65f) {
                     triggerPursuit()
                 }
-            } else if (d2 < 6.8f * 6.8f && player.speedKmh > 95f && t.nearMissCooldown <= 0f) {
-                t.nearMissCooldown = 3.5f
-                val bonus = 50 + (player.speedKmh / 5f).toInt()
-                addCash(bonus)
-                player.nosFuel = (player.nosFuel + 0.08f).coerceAtMost(1f)
-                showToast("БЛИЗЬКИЙ РОЗ'ЇЗД +$$bonus", 3, 1.5f)
+            } else {
+                val dx = player.x - st.x
+                val dz = player.z - st.z
+                if (dx * dx + dz * dz < 6.8f * 6.8f && player.speedKmh > 95f && t.nearMissCooldown <= 0f) {
+                    t.nearMissCooldown = 3.5f
+                    val bonus = 50 + (player.speedKmh / 5f).toInt()
+                    addCash(bonus)
+                    player.nosFuel = (player.nosFuel + 0.08f).coerceAtMost(1f)
+                    showToast("БЛИЗЬКИЙ РОЗ'ЇЗД +$$bonus", 3, 1.5f)
+                }
             }
-            // Unused ref kept cleanly
-            playerBody.length
         }
     }
 
@@ -573,42 +590,50 @@ class GameEngine(
             }
         }
 
-        // Rival AI driving checkpoint loop
-        for (rv in rivals) {
+        // Smart whisker-guided Rival AI driving checkpoint loop
+        for (i in rivals.indices) {
+            val rv = rivals[i]
             val cp = cps[rv.checkpointIdx]
             val rdx = cp.x - rv.state.x
             val rdz = cp.z - rv.state.z
             val d = sqrt(rdx * rdx + rdz * rdz)
-            if (d < cp.radius + 4f) {
+            if (d < cp.radius + 5f) {
                 rv.checkpointIdx++
                 if (rv.checkpointIdx >= cps.size) {
                     rv.checkpointIdx = 0
                     rv.lap++
                 }
             }
-            val desiredYaw = atan2(rdx, rdz)
-            val err = wrapAngle(desiredYaw - rv.state.yaw)
-            // VehiclePhysics maps +steer to right (-yaw), so negate err to steer toward target
-            val steer = (-err * 2.2f).coerceIn(-1f, 1f)
-            val absErr = kotlin.math.abs(err)
-            val vFwd = rv.state.forwardSpeed()
-            val shouldBrake = absErr > 1.15f && vFwd > 14f
-            val throttle = if (shouldBrake) 0f else if (absErr > 0.7f) 0.65f else (0.95f * rv.basePace).coerceAtMost(1f)
-            VehiclePhysics.step(
-                rv.state,
-                CarInput(
-                    throttle = throttle,
-                    steer = steer,
-                    brake = if (shouldBrake) 0.55f else 0f
-                ),
-                world,
-                rv.config,
-                PerformanceUpgrades(engineLevel = 2, turboLevel = 2, tiresLevel = 2, suspensionLevel = 2, chassisLevel = 1),
-                dt
+            val nextCp = cps[rv.checkpointIdx]
+            val botInput = BotAi.computeInput(
+                bot = rv.state,
+                brain = rv.brain,
+                targetX = nextCp.x,
+                targetZ = nextCp.z,
+                world = world,
+                dt = dt,
+                maxThrottle = (0.94f * rv.basePace).coerceAtMost(1f),
+                allowNos = d > 65f,
+                aggressiveTurn = false
             )
-            val impact = VehiclePhysics.resolveCarToCar(player, rv.state, 3.2f, 0.5f)
+            VehiclePhysics.step(
+                rv.state, botInput, world, rv.config,
+                PerformanceUpgrades(engineLevel = 2, turboLevel = 2, tiresLevel = 2, suspensionLevel = 2, chassisLevel = 1),
+                dt, canFlip = true
+            )
+            if (rv.state.isDrifting) {
+                emitTireSmoke(rv.state, rv.state.surface == SurfaceType.DIRT || rv.state.surface == SurfaceType.GRASS)
+            }
+
+            // Player vs Rival real rigid-body collision
+            val impact = VehiclePhysics.resolveCarToCar(player, rv.state, 3.25f, 0.5f)
             if (impact > 4f) {
-                player.collisionIntensity = maxOf(player.collisionIntensity, (impact / 24f).coerceIn(0.2f, 0.8f))
+                player.collisionIntensity = maxOf(player.collisionIntensity, (impact / 22f).coerceIn(0.2f, 0.9f))
+                emitSpark((player.x + rv.state.x) * 0.5f, 0.7f, (player.z + rv.state.z) * 0.5f)
+            }
+            // Rival vs Rival jostling
+            for (j in i + 1 until rivals.size) {
+                VehiclePhysics.resolveCarToCar(rv.state, rivals[j].state, 3.25f, 0.5f)
             }
         }
 
@@ -645,63 +670,68 @@ class GameEngine(
             val dist = sqrt(dx * dx + dz * dz)
             if (dist < closestDist) closestDist = dist
 
-            // Predictive intercept
-            val leadT = (dist / 42f).coerceIn(0f, 1.2f)
-            val aimX = player.x + player.vx * leadT
-            val aimZ = player.z + player.vz * leadT
-            val desiredYaw = atan2(aimX - unit.state.x, aimZ - unit.state.z)
-            val err = wrapAngle(desiredYaw - unit.state.yaw)
-            // VehiclePhysics maps +steer to right (-yaw), so negate err to steer toward player
-            val steer = (-err * 2.3f).coerceIn(-1f, 1f)
-            val absErr = kotlin.math.abs(err)
-            val vFwd = unit.state.forwardSpeed()
-            val shouldBrake = absErr > 1.6f && vFwd > 16f
-            val baseThrottle = (0.78f + heatLevel * 0.08f).coerceAtMost(1f)
-            val throttle = if (shouldBrake) 0f else if (absErr > 1.1f) 0.6f else baseThrottle
+            // Predictive intercept with slight flanking offset so multiple cruisers box you in!
+            val leadT = (dist / 40f).coerceIn(0f, 1.15f)
+            val flankSign = if (i % 2 == 0) 1f else -1f
+            val flankDist = if (dist < 28f) 0f else (i * 2.2f * flankSign)
+            val aimX = player.x + player.vx * leadT + player.rightX() * flankDist
+            val aimZ = player.z + player.vz * leadT + player.rightZ() * flankDist
+
+            val botInput = BotAi.computeInput(
+                bot = unit.state,
+                brain = unit.brain,
+                targetX = aimX,
+                targetZ = aimZ,
+                world = world,
+                dt = dt,
+                maxThrottle = (0.84f + heatLevel * 0.05f).coerceAtMost(1f),
+                allowNos = dist > 55f && heatLevel >= 3,
+                aggressiveTurn = true
+            )
             val aiCfg = CarCustomization(bodyType = CarBodyType.COUPE_GTR)
             val aiUpg = PerformanceUpgrades(
                 engineLevel = (heatLevel + 1).coerceAtMost(5),
                 turboLevel = heatLevel.coerceAtMost(5),
                 tiresLevel = 3, suspensionLevel = 3, chassisLevel = 3
             )
-            VehiclePhysics.step(
-                unit.state,
-                CarInput(
-                    throttle = throttle,
-                    brake = if (shouldBrake) 0.6f else 0f,
-                    steer = steer,
-                    handbrake = absErr > 1.8f && vFwd > 10f,
-                    nos = dist > 55f && absErr < 0.35f && heatLevel >= 3
-                ),
-                world, aiCfg, aiUpg, dt
-            )
-
-            // Ramming collision
-            val impact = VehiclePhysics.resolveCarToCar(player, unit.state, 3.25f, 0.52f)
-            if (impact > 4f) {
-                player.collisionIntensity = maxOf(player.collisionIntensity, (impact / 20f).coerceIn(0.25f, 1f))
-                emitSpark((player.x + unit.state.x) * 0.5f, 0.7f, (player.z + unit.state.z) * 0.5f)
-                if (impact > 12f) {
-                    addBounty(150)
-                }
+            VehiclePhysics.step(unit.state, botInput, world, aiCfg, aiUpg, dt, canFlip = true)
+            if (unit.state.isFlipped && unit.state.speedKmh > 8f) {
+                emitSpark(unit.state.x, unit.state.y + 0.5f, unit.state.z)
             }
 
-            // Respawn stuck or too-far cop ahead on road
+            // Police vs Player real PIT / ramming physics
+            val impact = VehiclePhysics.resolveCarToCar(player, unit.state, 3.25f, 0.52f)
+            if (impact > 3.5f) {
+                player.collisionIntensity = maxOf(player.collisionIntensity, (impact / 20f).coerceIn(0.25f, 1f))
+                repeat(3) { emitSpark((player.x + unit.state.x) * 0.5f, 0.7f, (player.z + unit.state.z) * 0.5f) }
+                if (impact > 11f) addBounty(150)
+                if (unit.state.isFlipped) {
+                    addBounty(500)
+                    showToast("ПОЛІЦІЮ ПЕРЕКИНУТО! +500 REP", 1, 2.0f)
+                }
+            }
+            // Police vs Police & Traffic knock physics
+            for (j in i + 1 until police.size) {
+                if (police[j].active) VehiclePhysics.resolveCarToCar(unit.state, police[j].state, 3.25f, 0.5f)
+            }
+            for (t in traffic) {
+                val ti = VehiclePhysics.resolveCarToCar(unit.state, t.state, 3.25f, 0.48f)
+                if (ti > 1.5f) t.knockedTimer = 3.8f
+            }
+
             if (dist > 260f) {
-                unit.state.reset(
-                    (player.x + player.forwardX() * 110f).coerceIn(-330f, 330f),
-                    (player.z + player.forwardZ() * 110f).coerceIn(-330f, 330f),
-                    player.yaw + PI.toFloat()
-                )
+                val sx = (player.x + player.forwardX() * 110f).coerceIn(-330f, 330f)
+                val sz = (player.z + player.forwardZ() * 110f).coerceIn(-330f, 330f)
+                unit.state.reset(sx, sz, atan2(player.x - sx, player.z - sz))
+                unit.brain.stuckTimer = 0f
+                unit.brain.reverseTimer = 0f
             }
         }
 
-        // Escalate heat during long pursuits
         if (pursuitTimer > 35f && heatLevel == 1) { heatLevel = 2; showToast("РОЗШУК РІВЕНЬ 2", 2, 2.2f) }
         if (pursuitTimer > 75f && heatLevel == 2) { heatLevel = 3; showToast("РОЗШУК РІВЕНЬ 3", 2, 2.2f) }
         if (pursuitTimer > 120f && heatLevel == 3) { heatLevel = 4; showToast("РОЗШУК РІВЕНЬ 4", 2, 2.2f) }
 
-        // Bust / Evade logic
         if (closestDist < 13.5f && player.speedKmh < 20f) {
             isEvading = false
             evadeProgress = (evadeProgress - dt * 0.4f).coerceAtLeast(0f)
@@ -783,7 +813,7 @@ class GameEngine(
         p.life = 0f; p.maxLife = if (isDust) 0.9f else 1.15f
         p.size = 0.85f; p.grow = 2.6f
         if (isDust) {
-            p.r = 0.72f; p.g = 0.56f; p.b = 0.34f; p.a = 0.45f
+            p.r = 0.72f; p.g = 0.54f; p.b = 0.32f; p.a = 0.45f
         } else {
             p.r = 0.92f; p.g = 0.88f; p.b = 0.82f; p.a = 0.42f
         }
@@ -815,13 +845,11 @@ class GameEngine(
 
     private fun updateGarageCamera() {
         val dist = 6.4f
-        // Offset slightly left so the hero car sits cleanly in the open left 62% of landscape screen!
         val gx = world.garagePosX
         val gz = world.garagePosZ
         camX = gx + sin(garageYaw) * cos(garagePitch) * dist
         camZ = gz + cos(garageYaw) * cos(garagePitch) * dist
         camY = 0.9f + sin(garagePitch) * dist
-        // Aim slightly right of car center so car frames on left side away from right drawer
         val rightDirX = cos(garageYaw)
         val rightDirZ = -sin(garageYaw)
         camLookX = gx + rightDirX * 1.15f
@@ -831,7 +859,7 @@ class GameEngine(
     }
 
     private fun updatePlayCamera(dt: Float) {
-        val shake = player.collisionIntensity * 0.28f + (if (player.isNosActive) 0.045f else 0f)
+        val shake = player.collisionIntensity * 0.28f + (if (player.isNosActive) 0.045f else 0f) + player.lastSurfaceRumble * 1.8f
         val sx = (rng.nextFloat() - 0.5f) * shake
         val sy = (rng.nextFloat() - 0.5f) * shake
 
@@ -848,10 +876,10 @@ class GameEngine(
 
         when (cameraMode) {
             CameraMode.CHASE -> {
-                val dist = 6.6f + speedNorm * 1.3f + (if (player.isNosActive) 0.9f else 0f)
+                val dist = 6.7f + speedNorm * 1.3f + (if (player.isNosActive) 0.9f else 0f)
                 targetX = player.x - fx * dist
                 targetZ = player.z - fz * dist
-                targetY = player.y + 2.65f + speedNorm * 0.35f
+                targetY = player.y + 2.75f + speedNorm * 0.35f
                 lookX = player.x + fx * 6.0f
                 lookY = player.y + 0.95f
                 lookZ = player.z + fz * 6.0f
@@ -918,13 +946,6 @@ class GameEngine(
         upgrades = newUpgrades
         storage.saveUpgrades(newUpgrades)
         pushHudSnapshot()
-    }
-
-    private fun wrapAngle(a: Float): Float {
-        var r = a
-        while (r > PI) r -= (2.0 * PI).toFloat()
-        while (r < -PI) r += (2.0 * PI).toFloat()
-        return r
     }
 
     private fun formatTime(sec: Float): String {
