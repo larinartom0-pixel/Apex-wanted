@@ -51,15 +51,18 @@ jobs:
           else
             TAG="v1.0.${{ github.run_number }}"
           fi
+          CLEAN_VER="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Building APK for release $TAG"
+          echo "name=$CLEAN_VER" >> "$GITHUB_OUTPUT"
+          echo "code=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "Building APK for release $TAG (versionCode=${{ github.run_number }})"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
 
-      - name: Prepare signing keystore
+      - name: Prepare permanent signing keystore
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -67,27 +70,19 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
             echo "mode=release" >> "$GITHUB_OUTPUT"
-            echo "Using release signing keystore."
-          else
-            if [ ! -f debug.keystore ]; then
-              if [ -f debug.keystore.base64 ]; then
-                base64 --decode debug.keystore.base64 > debug.keystore
-              else
-                keytool -genkeypair -v \
-                  -keystore debug.keystore \
-                  -storepass android \
-                  -alias androiddebugkey \
-                  -keypass android \
-                  -keyalg RSA \
-                  -keysize 2048 \
-                  -validity 10000 \
-                  -dname "CN=Android Debug,O=Android,C=US"
-              fi
-            fi
+            echo "Using permanent release keystore from GitHub Secrets."
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
             echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "No release secrets found; using debug keystore for installable APK."
+            echo "Using permanent repository keystore (debug.keystore.base64) so updates always keep the same signature."
+          elif [ -f debug.keystore ]; then
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "Using existing debug.keystore."
+          else
+            echo "::error::Permanent keystore not found! Do not auto-generate a random key because it would break updates."
+            exit 1
           fi
 
       - name: Build APK (only APK)
@@ -95,6 +90,8 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.code }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.name }}
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
@@ -120,6 +117,12 @@ jobs:
           OUT_APK="dist/ApexWanted-${{ steps.version.outputs.tag }}.apk"
           cp "$RAW_APK" "$OUT_APK"
           echo "apk_path=$OUT_APK" >> "$GITHUB_ENV"
+
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            echo "=== APK Signing Certificate Fingerprint ==="
+            "$APKSIGNER" verify --print-certs "$OUT_APK" | head -n 6
+          fi
           ls -lh dist/
 
       - name: Publish GitHub Release with APK
