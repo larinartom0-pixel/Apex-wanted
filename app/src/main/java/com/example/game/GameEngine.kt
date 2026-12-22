@@ -588,11 +588,19 @@ class GameEngine(
             }
             val desiredYaw = atan2(rdx, rdz)
             val err = wrapAngle(desiredYaw - rv.state.yaw)
-            val steer = (err * 2.1f).coerceIn(-1f, 1f)
-            val throttle = if (kotlin.math.abs(err) > 0.7f) 0.55f else 0.92f * rv.basePace
+            // VehiclePhysics maps +steer to right (-yaw), so negate err to steer toward target
+            val steer = (-err * 2.2f).coerceIn(-1f, 1f)
+            val absErr = kotlin.math.abs(err)
+            val vFwd = rv.state.forwardSpeed()
+            val shouldBrake = absErr > 1.15f && vFwd > 14f
+            val throttle = if (shouldBrake) 0f else if (absErr > 0.7f) 0.65f else (0.95f * rv.basePace).coerceAtMost(1f)
             VehiclePhysics.step(
                 rv.state,
-                CarInput(throttle = throttle, steer = steer, brake = if (kotlin.math.abs(err) > 1.2f) 0.4f else 0f),
+                CarInput(
+                    throttle = throttle,
+                    steer = steer,
+                    brake = if (shouldBrake) 0.55f else 0f
+                ),
                 world,
                 rv.config,
                 PerformanceUpgrades(engineLevel = 2, turboLevel = 2, tiresLevel = 2, suspensionLevel = 2, chassisLevel = 1),
@@ -643,8 +651,13 @@ class GameEngine(
             val aimZ = player.z + player.vz * leadT
             val desiredYaw = atan2(aimX - unit.state.x, aimZ - unit.state.z)
             val err = wrapAngle(desiredYaw - unit.state.yaw)
-            val steer = (err * 2.2f).coerceIn(-1f, 1f)
-            val throttle = (0.76f + heatLevel * 0.08f).coerceAtMost(1.12f)
+            // VehiclePhysics maps +steer to right (-yaw), so negate err to steer toward player
+            val steer = (-err * 2.3f).coerceIn(-1f, 1f)
+            val absErr = kotlin.math.abs(err)
+            val vFwd = unit.state.forwardSpeed()
+            val shouldBrake = absErr > 1.6f && vFwd > 16f
+            val baseThrottle = (0.78f + heatLevel * 0.08f).coerceAtMost(1f)
+            val throttle = if (shouldBrake) 0f else if (absErr > 1.1f) 0.6f else baseThrottle
             val aiCfg = CarCustomization(bodyType = CarBodyType.COUPE_GTR)
             val aiUpg = PerformanceUpgrades(
                 engineLevel = (heatLevel + 1).coerceAtMost(5),
@@ -654,10 +667,11 @@ class GameEngine(
             VehiclePhysics.step(
                 unit.state,
                 CarInput(
-                    throttle = if (kotlin.math.abs(err) > 1.2f) 0.45f else throttle.coerceAtMost(1f),
-                    brake = if (kotlin.math.abs(err) > 1.8f && unit.state.speedKmh > 50f) 0.7f else 0f,
+                    throttle = throttle,
+                    brake = if (shouldBrake) 0.6f else 0f,
                     steer = steer,
-                    nos = dist > 55f && heatLevel >= 3
+                    handbrake = absErr > 1.8f && vFwd > 10f,
+                    nos = dist > 55f && absErr < 0.35f && heatLevel >= 3
                 ),
                 world, aiCfg, aiUpg, dt
             )
