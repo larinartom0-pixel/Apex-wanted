@@ -1,0 +1,6 @@
+{
+  "name": "Apex Wanted",
+  "description": "3D гоночна гра з відкритим світом, реалістичною фізикою, тюнінгом авто та поліцейськими погонями у горизонтальному режимі.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

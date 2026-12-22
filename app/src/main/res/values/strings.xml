@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Apex Wanted</string>
+    <string name="play_free_roam">ВІЛЬНИЙ ЗАЇЗД</string>
+    <string name="open_garage">ГАРАЖ І ТЮНІНГ</string>
+    <string name="start_race">СТАРТ ГОНКИ</string>
+    <string name="resume">ПРОДОВЖИТИ</string>
+    <string name="exit_to_menu">МЕНЮ</string>
+    <string name="paused">ПАУЗА</string>
+    <string name="respawn">СКИНУТИ</string>
+    <string name="busted">ЗАТРИМАНО</string>
+    <string name="evaded">ПОГОНЮ СКИНУТО</string>
+    <string name="speed_trap">РАДАР</string>
+</resources>
+
